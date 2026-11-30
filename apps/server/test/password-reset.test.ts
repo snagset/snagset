@@ -201,6 +201,12 @@ test("a reset link is mailed, sets the password once, signs the person in and ev
   assert.equal(mail.subject, "Reset your Snagset password");
   assert.match(mail.text, /studio\.kilnwork\.test/);
   const token = tokenIn(mail.text);
+  // The HTML part arrived beside the text, on the wire, with the same link as
+  // its button and under it — and the address the person typed, escaped.
+  assert.ok(mail.html, "the reset goes as html and text");
+  assert.equal(tokenIn(mail.html), token);
+  assert.equal(mail.html.split(`${BASE}/reset#${token}`).length - 1, 3, "button, shown address, and the address's link");
+  assert.match(mail.html, /<strong>ada@kilnwork\.test<\/strong>/);
 
   // The row holds the hash, and nothing anywhere holds the token.
   const [row] = await admin<{ token_hash: Buffer; email: string; ttl: number }[]>`

@@ -14,6 +14,7 @@ import { can, invitable, withArticle } from "@snagset/types/roles";
 import { isConfigured, type MailerStatus } from "../mail/index.ts";
 import type { AddressSource } from "../instance/address.ts";
 import { looksLikeEmail } from "../email.ts";
+import { inviteMail } from "../mail/account.ts";
 
 /**
  * Member invites, amending the "how a person gets in".
@@ -365,18 +366,13 @@ export function inviteRoutes(deps: InviteDeps): Hono<Env> {
       c.header("Retry-After", String(Math.max(1, Math.ceil((day.getTime() - now()) / 1000))));
       return fail(c, 429, "quota_exceeded", "This studio has sent all the email it can today. Copy the link instead, or send it tomorrow.");
     }
-    const url = inviteUrl(await deps.address(), token);
+    const base = await deps.address();
     const who = owner.name || owner.email;
     const studio = row.org_name || "a studio";
     try {
       await mailer.send({
         to: row.email,
-        subject: `${who} invited you to ${studio}`,
-        text:
-          `${who} has invited you to join ${studio} as ${withArticle(row.role)}.\n\n` +
-          `Open this link to join:\n${url}\n\n` +
-          `It works once and expires on ${row.expires_at.toISOString().slice(0, 10)}. ` +
-          `If you were not expecting it, you can ignore this email.\n`,
+        ...inviteMail({ who, studio, role: row.role, link: inviteUrl(base, token), expires: row.expires_at, base }),
       });
     } catch (e) {
       return fail(c, 502, "mail_send_failed", e instanceof Error ? e.message : String(e));

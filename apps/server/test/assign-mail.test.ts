@@ -265,6 +265,8 @@ test("assigning queues ONE row, due an hour later — and nothing goes before th
   assert.doesNotMatch(mail.text, /too small/, "the first line only");
   assert.ok(mail.text.includes(threadUrl(BASE, site.a.uid, t.key, 1)), "the deep link");
   assert.match(mail.headers?.["List-Unsubscribe"] ?? "", /\/unsubscribe\?t=/, "a reviewer's opt-out rides along");
+  assert.ok(mail.html?.includes(`href="${threadUrl(BASE, site.a.uid, t.key, 1).replace(/&/g, "&amp;")}"`), "the HTML's button is the deep link");
+  assert.ok(mail.html?.includes(`href="${/^<([^>]+)>$/.exec(mail.headers!["List-Unsubscribe"]!)![1]}"`), "and its footer the opt-out");
   assert.deepEqual((await rows()).map((r) => r.status), ["done"]);
 });
 

@@ -8,7 +8,8 @@ import type { Job, JobContext, JobOutcome } from "../jobs/index.ts";
 import { noteQueued } from "../jobs/soon.ts";
 import { isConfigured, type Mailer, type MailerStatus } from "./mailer.ts";
 import type { Keyring } from "../keys.ts";
-import { unsubscribeHeaders, unsubscribeToken } from "./unsubscribe.ts";
+import { unsubscribeHeaders, unsubscribeToken, unsubscribeUrl } from "./unsubscribe.ts";
+import { button, esc, footer, h1, layout, p, quote, small, url } from "./html.ts";
 import { DIGEST_TOPIC, pruneDigest, renderDigest, type DigestEvent } from "./digest.ts";
 import { threadLink } from "./links.ts";
 import {
@@ -351,7 +352,7 @@ export async function queueResolvedNotice(
  */
 export type NotifyMode = "digest" | "each";
 
-interface OutboxRow {
+export interface OutboxRow {
   id: string;
   org_id: string;
   /** Null only on a `comment.digest` row, which is the studio's (0008). */
@@ -498,7 +499,7 @@ export function deliverEmail(
       // is the database's problem, not a send to back off from.
       const mail = digest
         ? renderDigest(digest, to.email, baseUrl)
-        : render(row, to.email, await threadLink(sql, row.thread_id, baseUrl));
+        : renderNotice(row, to.email, await threadLink(sql, row.thread_id, baseUrl), baseUrl, to.stop ?? null);
 
       try {
         await mailer.send({ ...mail, ...(to.headers ? { headers: to.headers } : {}) });
@@ -570,10 +571,11 @@ async function deliverAssigned(
     return { did: 0, more: true, note: `${n} mail(s) deferred — studio over its daily mail` };
   }
 
-  const mail = renderAssigned(live, to.email, o.baseUrl);
   // The opt-out is the reviewer row's (B2) — this mail's own row. A studio
   // member is a reviewer too, so the link works for them as for a client.
-  const headers = o.keys ? unsubscribeHeaders(o.baseUrl, unsubscribeToken(o.keys, to.reviewerId)) : undefined;
+  const token = o.keys ? unsubscribeToken(o.keys, to.reviewerId) : null;
+  const headers = token ? unsubscribeHeaders(o.baseUrl, token) : undefined;
+  const mail = renderAssigned(live, to.email, o.baseUrl, token ? unsubscribeUrl(o.baseUrl, token) : null);
   try {
     await o.mailer.send({ ...mail, ...(headers ? { headers } : {}) });
     await sql`
@@ -694,7 +696,7 @@ async function recipient(
   row: OutboxRow,
   keys: Keyring | undefined,
   baseUrl: string,
-): Promise<{ email: string; headers?: Record<string, string> } | null> {
+): Promise<{ email: string; headers?: Record<string, string>; stop?: string } | null> {
   const reviewerId = row.event.toReviewer;
   if (reviewerId) {
     const [r] = await sql<{ email: string | null }[]>`
@@ -707,9 +709,9 @@ async function recipient(
     // No keyring means no signable link, and an unsubscribe header we cannot
     // honour is worse than none: send the mail without it rather than mint a
     // URL that 404s.
-    return keys
-      ? { email: r.email, headers: unsubscribeHeaders(baseUrl, unsubscribeToken(keys, reviewerId)) }
-      : { email: r.email };
+    if (!keys) return { email: r.email };
+    const token = unsubscribeToken(keys, reviewerId);
+    return { email: r.email, headers: unsubscribeHeaders(baseUrl, token), stop: unsubscribeUrl(baseUrl, token) };
   }
 
   const owner = await ownerOf(sql, row.org_id);
@@ -725,19 +727,30 @@ async function recipient(
  * body additionally gets the redactor, because a comment can contain anything
  * the reviewer typed, including an address or a token they pasted in.
  *
- * Text only, no HTML. An HTML part would need its own escaping rules on top of
- * the ones above, and the message is four lines: who, where, what, and a link.
- * There is nothing here that a `<div>` would make clearer.
+ * The plain text is the message; the HTML beside it (the house layout,
+ * `html.ts`) says the same in the card, with the comment in a box and the
+ * thread as the one button. Every string that reaches the HTML is escaped
+ * there, on top of the sanitising above, which is for a different channel.
+ * Its footer carries the opt-out link when the mail carries the header
+ * (`stop`) — reviewers only, as `recipient` explains.
  */
-function render(row: OutboxRow, to: string, link: string): {
+export function renderNotice(row: OutboxRow, to: string, link: string, baseUrl: string, stop: string | null): {
   to: string;
   subject: string;
   text: string;
+  html: string;
 } {
+
   const key = sanitise(row.event.threadKey ?? "a snag", "plain", { singleLine: true, max: 24 });
   const author = sanitise(row.event.authorName ?? "Someone", "plain", { singleLine: true, max: 60 });
   const body = sanitiseWithRedactor(row.event.body ?? "", "plain", redactText, { max: 2000 });
   const page = row.event.pageUrl ?? "";
+  const foot = footer({
+    why: row.event.toReviewer ? "You get this because you took part in this thread." : "You get this because you own this studio.",
+    stop,
+    base: baseUrl,
+  });
+  const onPage = page ? small(`On the page: ${url(page)}`, "0 0 16px") : "";
 
   /**
    * `thread.resolved` — a different message, not the comment one with a
@@ -747,9 +760,10 @@ function render(row: OutboxRow, to: string, link: string): {
    */
   if (row.event.resolved) {
     const actor = sanitise(row.event.actorName ?? "Someone", "plain", { singleLine: true, max: 60 });
+    const subject = `${key} was marked resolved`;
     return {
       to,
-      subject: `${key} was marked resolved`,
+      subject,
       text: [
         `${actor} marked ${key} resolved.`,
         "",
@@ -760,12 +774,19 @@ function render(row: OutboxRow, to: string, link: string): {
       ]
         .filter((line, i, all) => !(line === "" && all[i - 1] === ""))
         .join("\n"),
+      html: layout({
+        subject,
+        preheader: `${actor} marked ${key} resolved.`,
+        body: h1(`${esc(key)} was marked resolved`) + p(`${esc(actor)} marked ${esc(key)} resolved.`) + onPage + button("See the thread", link),
+        footer: foot,
+      }),
     };
   }
 
+  const subject = `${key}: new comment from ${author}`;
   return {
     to,
-    subject: `${key}: new comment from ${author}`,
+    subject,
     text: [
       `${author} commented on ${key}:`,
       "",
@@ -778,5 +799,11 @@ function render(row: OutboxRow, to: string, link: string): {
     ]
       .filter((line, i, all) => !(line === "" && all[i - 1] === ""))
       .join("\n"),
+    html: layout({
+      subject,
+      preheader: body.split("\n")[0] ?? "",
+      body: h1(`${esc(author)} commented on ${esc(key)}`) + (body ? quote(body) : "") + onPage + button("Open the thread", link),
+      footer: foot,
+    }),
   };
 }

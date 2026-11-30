@@ -197,6 +197,7 @@ test("many comments on two sites become ONE mail, grouped by site", { skip }, as
   assert.match(m.text, /SN-14 · Dana: The pricing table is wrong/);
   assert.match(m.text, /Hero image is blurry on retina/);
   assert.match(m.text, /On the page: https:\/\/client\.test\/pricing/);
+  assert.match(m.html ?? "", /The pricing table is wrong/, "the digest goes as html too");
   // The link opens the thread, in its round, on the site's comments page.
   assert.ok(m.text.includes(threadUrl(BASE, site.acme.uid, "SN-14", 2)), m.text);
   assert.ok(m.text.includes(`${BASE}/s/${site.kiln.uid}/comments?thread=SN-3&round=1`), m.text);
@@ -493,7 +494,8 @@ test("the digest mail sanitises what it is given", () => {
   const m = renderDigest(event, "owner@studio.test", BASE);
   assert.ok(!m.subject.includes("\n"), "no header injection through a site name");
   assert.ok(!m.text.includes("<!-- snagset:"), "the marker is neutralised");
-  assert.match(m.text, /SNAGSET_MAIL_NOTIFY=each/, "the mail says how to get one per comment instead");
+  assert.match(m.text, /You get this at most once a day\.$/, "the mail ends by saying how often it comes");
+  assert.ok(!m.text.includes("SNAGSET_"), "the owner is never told to set a variable only the operator can");
 });
 
 test("the sweep runs the digest in digest mode only, and the drain never does", async () => {

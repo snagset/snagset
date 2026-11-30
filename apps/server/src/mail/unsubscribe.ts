@@ -65,10 +65,15 @@ export function readUnsubscribeToken(keys: Keyring, token: string): string | nul
   return id;
 }
 
+/** The page a person opens to stop the mail: the header's address, and the HTML footer's link. */
+export function unsubscribeUrl(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/unsubscribe?t=${encodeURIComponent(token)}`;
+}
+
 /** The header pair a notification carries. RFC 8058. */
 export function unsubscribeHeaders(baseUrl: string, token: string): Record<string, string> {
   return {
-    "List-Unsubscribe": `<${baseUrl.replace(/\/+$/, "")}/unsubscribe?t=${encodeURIComponent(token)}>`,
+    "List-Unsubscribe": `<${unsubscribeUrl(baseUrl, token)}>`,
     // Without this line the URL is treated as an ordinary link and the
     // provider renders no unsubscribe button — the header pair is the feature,
     // not either half of it.

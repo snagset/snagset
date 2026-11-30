@@ -3,7 +3,8 @@ import type postgres from "postgres";
 import { sanitise, sanitiseWithRedactor } from "@snagset/adapters";
 import { redactText } from "@snagset/widget/redact";
 import { noteQueued } from "../jobs/soon.ts";
-import { threadUrl } from "./links.ts";
+import { dashboardUrl, threadUrl } from "./links.ts";
+import { button, esc, footer, h1, h2, items as list, layout, p, quote, small } from "./html.ts";
 
 /**
  * "This snag is yours now", and deliberately NOT sent at the click.
@@ -377,15 +378,21 @@ export async function liveAssignments(
 }
 
 /**
- * The mail. Text only, as every mail here is. One snag reads as a sentence;
- * several read as a list, grouped by site, each with its key, the first line
- * of what was said, and the link that opens it.
+ * The mail. One snag reads as a sentence; several read as a list, grouped by
+ * site, each with its key, the first line of what was said, and the link that
+ * opens it. The plain text is the message; the HTML beside it says the same
+ * in the house layout (`html.ts`), every string escaped there. One snag's
+ * button opens it; a list's opens the dashboard, its entries each linked.
+ * `stop` is the opt-out page the `List-Unsubscribe` header names, for the
+ * footer; null when the mail carries no header.
  */
 export function renderAssigned(
   items: readonly AssignedItem[],
   to: string,
   baseUrl: string,
-): { to: string; subject: string; text: string } {
+  stop: string | null = null,
+): { to: string; subject: string; text: string; html: string } {
+  const foot = footer({ why: "You get this because a snag was assigned to you.", stop, base: baseUrl });
   const plain = (s: string, max: number) => sanitise(s, "plain", { singleLine: true, max });
   const sites = [...new Set(items.map((i) => i.siteUid))];
   const siteName = plain(items[0]!.site, NAME_MAX);
@@ -394,9 +401,13 @@ export function renderAssigned(
   if (n === 1) {
     const it = items[0]!;
     const key = plain(it.threadKey, 24);
+    const actor = plain(it.actorName, NAME_MAX);
+    const excerpt = it.excerpt ? plain(it.excerpt, EXCERPT_MAX + 1) : "";
+    const open = threadUrl(baseUrl, it.siteUid, it.threadKey, it.round);
+    const subject = `${key} was assigned to you on ${siteName}`;
     return {
       to,
-      subject: `${key} was assigned to you on ${siteName}`,
+      subject,
       text: [
         `${plain(it.actorName, NAME_MAX)} assigned ${key} to you on ${siteName}.`,
         "",
@@ -406,15 +417,37 @@ export function renderAssigned(
         "— Snagset",
         "Sent an hour after the assignment, unless it moved on or you had already answered it.",
       ].join("\n"),
+      html: layout({
+        subject,
+        preheader: `${actor} assigned ${key} to you on ${siteName}.`,
+        body:
+          h1(`${esc(key)} was assigned to you`) +
+          p(`${esc(actor)} assigned ${esc(key)} to you on <strong>${esc(siteName)}</strong>.`) +
+          (excerpt ? quote(`“${excerpt}”`) : "") +
+          button("Open it", open) +
+          small("Sent an hour after the assignment, unless it moved on or you had already answered it.", "20px 0 0"),
+        footer: foot,
+      }),
     };
   }
 
   const subject =
     sites.length === 1 ? `${n} snags assigned to you on ${siteName}` : `${n} snags assigned to you across ${sites.length} sites`;
   const lines: string[] = [`${n} snags were assigned to you.`, ""];
+  let body = h1(`${n} snags were assigned to you`);
   for (const uid of sites) {
     const mine = items.filter((i) => i.siteUid === uid);
     lines.push(`${plain(mine[0]!.site, NAME_MAX)} (${mine.length})`);
+    body +=
+      h2(`${esc(plain(mine[0]!.site, NAME_MAX))} (${mine.length})`) +
+      list(
+        mine.map((it) => ({
+          title: plain(it.threadKey, 24),
+          href: threadUrl(baseUrl, it.siteUid, it.threadKey, it.round),
+          meta: `from ${plain(it.actorName, NAME_MAX)}`,
+          ...(it.excerpt ? { excerpt: plain(it.excerpt, EXCERPT_MAX + 1) } : {}),
+        })),
+      );
     for (const it of mine) {
       lines.push(
         `  ${plain(it.threadKey, 24)} · from ${plain(it.actorName, NAME_MAX)}${it.excerpt ? `: ${plain(it.excerpt, EXCERPT_MAX + 1)}` : ""}`,
@@ -427,5 +460,13 @@ export function renderAssigned(
     "— Snagset",
     "Assignments are gathered for an hour and sent together, leaving out any that moved on or that you had already answered.",
   );
-  return { to, subject, text: lines.join("\n") };
+  body +=
+    button("Open the dashboard", dashboardUrl(baseUrl)) +
+    small("Assignments are gathered for an hour and sent together, leaving out any that moved on or that you had already answered.", "20px 0 0");
+  return {
+    to,
+    subject,
+    text: lines.join("\n"),
+    html: layout({ subject, preheader: `${n} snags were assigned to you.`, body, footer: foot }),
+  };
 }

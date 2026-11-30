@@ -9,6 +9,7 @@ import { isConfigured, type MailerStatus } from "../mail/index.ts";
 import type { AddressSource } from "../instance/address.ts";
 import { firstOrgId } from "../instance/settings.ts";
 import { looksLikeEmail } from "../email.ts";
+import { resetMail } from "../mail/account.ts";
 
 /**
  * A forgotten password.
@@ -287,15 +288,7 @@ export function passwordResetRoutes(deps: PasswordResetDeps): Hono<Env> {
         VALUES (${randomUUID()}, ${user.org_id}::uuid, ${user.id}::uuid, ${sha256(token)}, ${email}, ${new Date(now() + RESET_TTL_MIN * 60_000)})
       `);
       const base = await deps.address();
-      await mailer.send({
-        to: email,
-        subject: "Reset your Snagset password",
-        text:
-          `Somebody asked to reset the password for ${email} on ${hostOf(base)}.\n\n` +
-          `Open this link to choose a new one:\n${resetUrl(base, token)}\n\n` +
-          `It works once and expires in an hour. ` +
-          `If that was not you, ignore this email: nothing changes unless the link is used.\n`,
-      });
+      await mailer.send({ to: email, ...resetMail({ email, link: resetUrl(base, token), base }) });
     });
     // One answer for an account, for no account, and for a mailbox over its cap.
     return c.json({ ok: true }, 202);
@@ -390,13 +383,4 @@ export function passwordResetRoutes(deps: PasswordResetDeps): Hono<Env> {
   });
 
   return app;
-}
-
-/** The instance's name in a mail: its host, which is what the person typed to get here. */
-function hostOf(base: string): string {
-  try {
-    return new URL(base).host;
-  } catch {
-    return base;
-  }
 }

@@ -243,6 +243,7 @@ test("a mail transport is parsed before it is stored, shows its shape and never 
   assert.equal(sent.status, 200, await sent.clone().text());
   assert.equal((await json(sent))["to"], "o@e.test");
   assert.ok(smtpSeen.some((l) => /Snagset can send mail/.test(l)), "the message reached the transport");
+  assert.ok(smtpSeen.some((l) => /multipart\/alternative/.test(l)) && smtpSeen.some((l) => /text\/html/.test(l)), "as html beside its text");
 
   const gone = await app.request("/api/v1/instance/mail", { method: "DELETE", headers: as(owner) });
   assert.equal((await json(gone))["mail"].configured, false);

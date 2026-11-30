@@ -208,12 +208,17 @@ test("reviewer mail carries List-Unsubscribe; the owner's does not", { skip }, a
   assert.ok(toGrace, "Grace should have been mailed");
   assert.match(toGrace!.headers!["List-Unsubscribe"]!, /^<https:\/\/review\.example\.com\/unsubscribe\?t=/);
   assert.equal(toGrace!.headers!["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+  // The HTML's footer links the same opt-out page the header names.
+  const stop = /^<([^>]+)>$/.exec(toGrace!.headers!["List-Unsubscribe"]!)![1]!;
+  assert.ok(toGrace!.html?.includes(`href="${stop}"`), "the reviewer's HTML links its opt-out");
 
   const toOwner = sent.find((m) => m.to === "owner@studio.test");
   assert.ok(toOwner, "the owner should have been mailed");
   // The owner configured the mailer; their control is a setting, and a
   // one-click link signed over a reviewer id they do not have cannot work.
   assert.equal(toOwner!.headers?.["List-Unsubscribe"], undefined);
+  assert.ok(toOwner!.html, "the owner's mail goes as html too");
+  assert.doesNotMatch(toOwner!.html!, /Stop these emails/, "…with no opt-out link it cannot honour");
 
   assert.ok(!sent.some((m) => m.to === "mute@example.test"), "the unsubscribed address is never sent to");
 });

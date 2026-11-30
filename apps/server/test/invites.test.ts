@@ -438,6 +438,7 @@ test("mailing the link: sent inline, only with the link it was shown, with the p
   assert.equal(sent[0]!.to, "fran@kilnwork.test");
   assert.match(sent[0]!.subject, /Edith invited you to Kilnwork/);
   assert.ok(sent[0]!.text.includes(inv.url), "the mail carries the link");
+  assert.ok(sent[0]!.html?.includes(`href="${inv.url}"`), "…and its HTML, as the button");
   const [queued] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM outbox WHERE event::text LIKE ${"%" + inv.token + "%"}`;
   assert.equal(queued!.n, 0, "never queued: the outbox would keep the link at rest");
 

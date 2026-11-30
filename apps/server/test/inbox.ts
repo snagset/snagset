@@ -14,6 +14,8 @@ export interface Received {
   to: string;
   subject: string;
   text: string;
+  /** The text/html part of a multipart/alternative message; absent for a text-only one. */
+  html?: string;
 }
 
 export interface Inbox {
@@ -28,10 +30,11 @@ export interface Inbox {
 const decodeWords = (s: string): string =>
   s.replace(/=\?utf-8\?b\?([^?]*)\?=\s*/gi, (_m, b64: string) => Buffer.from(b64, "base64").toString("utf8")).trim();
 
-function parse(raw: string, rcpt: string): Received {
-  const split = raw.indexOf("\r\n\r\n");
-  const head = split === -1 ? raw : raw.slice(0, split);
-  const body = split === -1 ? "" : raw.slice(split + 4);
+/** Headers and body of a message or a MIME part, the body decoded. */
+function split(raw: string): { header: (name: string) => string; body: string } {
+  const at = raw.indexOf("\r\n\r\n");
+  const head = at === -1 ? raw : raw.slice(0, at);
+  const body = at === -1 ? "" : raw.slice(at + 4);
   // Unfold continuation lines before reading a header.
   const headers = head.replace(/\r\n[ \t]+/g, " ").split("\r\n");
   const header = (name: string): string => {
@@ -39,11 +42,25 @@ function parse(raw: string, rcpt: string): Received {
     return line ? line.slice(name.length + 1).trim() : "";
   };
   const base64 = /base64/i.test(header("Content-Transfer-Encoding"));
-  return {
-    to: rcpt,
-    subject: decodeWords(header("Subject")),
-    text: base64 ? Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8") : body,
-  };
+  return { header, body: base64 ? Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8") : body };
+}
+
+function parse(raw: string, rcpt: string): Received {
+  const msg = split(raw);
+  const subject = decodeWords(msg.header("Subject"));
+  const boundary = /multipart\/alternative;\s*boundary="([^"]+)"/i.exec(msg.header("Content-Type"))?.[1];
+  if (!boundary) return { to: rcpt, subject, text: msg.body };
+  // A multipart body is not base64 itself; its parts are, each on its own.
+  const at = raw.indexOf("\r\n\r\n");
+  const parts = raw
+    .slice(at + 4)
+    .split(`--${boundary}`)
+    .map((p) => p.replace(/^\r\n/, ""))
+    .filter((p) => p.trim() !== "" && !p.startsWith("--"))
+    .map(split);
+  const of = (type: string) => parts.find((p) => p.header("Content-Type").toLowerCase().startsWith(type))?.body;
+  const html = of("text/html");
+  return { to: rcpt, subject, text: of("text/plain") ?? "", ...(html === undefined ? {} : { html }) };
 }
 
 export function startInbox(): Promise<Inbox> {

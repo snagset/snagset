@@ -10,6 +10,7 @@ import { connectBucket, disconnectBucket, envBucketConfig, storageStatus } from 
 import { clearSetting, isOperatorOrg, writeSetting } from "../instance/settings.ts";
 import { describeMailUrl, invalidateMailer, resolveMailer } from "../mail/resolve.ts";
 import { isConfigured, mailerFromUrl } from "../mail/index.ts";
+import { testMail } from "../mail/account.ts";
 
 /**
  * Instance settings from the dashboard.
@@ -310,13 +311,8 @@ export function instanceRoutes(deps: InstanceDeps): Hono<Env> {
       return fail(c, 409, "integration_not_configured", "No mail transport is connected yet.");
     }
     try {
-      const sent = await mail.status.send({
-        to: owner.email,
-        subject: "Snagset can send mail",
-        text:
-          "This is the test message from Studio › General. If you are reading it, notifications " +
-          "from this instance will arrive the same way.\n",
-      });
+      const base = await resolveAddress(sql, keys, cfg).then((a) => a.url).catch(() => null);
+      const sent = await mail.status.send({ to: owner.email, ...testMail({ base }) });
       return c.json({ to: owner.email, id: sent.id });
     } catch (e) {
       return fail(c, 502, "mail_send_failed", e instanceof Error ? e.message : String(e));

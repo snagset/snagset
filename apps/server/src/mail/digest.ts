@@ -5,6 +5,7 @@ import { redactText } from "@snagset/widget/redact";
 import type { Job, JobContext, JobOutcome } from "../jobs/index.ts";
 import { isConfigured, type MailerStatus } from "./mailer.ts";
 import { dashboardUrl, threadUrl } from "./links.ts";
+import { button, esc, footer, h1, h2, items as list, layout, p, small } from "./html.ts";
 
 /**
  * The daily digest, on the maintainer's "we don't need to send the email every
@@ -311,8 +312,8 @@ export async function pruneDigest(
 }
 
 /**
- * The digest mail. Text only, like every other mail here, and for the same
- * reason: who, where, what and a link need no `<div>`.
+ * The digest mail: the plain text, and beside it the same list in the house
+ * layout (`html.ts`), each entry linked to its thread.
  *
  * Every stored string is sanitised again on the way out, as the per-comment
  * mail does. The excerpt was already redacted at fold time; sanitising it a
@@ -322,6 +323,7 @@ export function renderDigest(event: DigestEvent, to: string, baseUrl: string): {
   to: string;
   subject: string;
   text: string;
+  html: string;
 } {
   const plain = (s: string, max: number) => sanitise(s, "plain", { singleLine: true, max });
   const sites = event.sites;
@@ -333,9 +335,23 @@ export function renderDigest(event: DigestEvent, to: string, baseUrl: string): {
       : `${comments} across ${sites.length} sites`;
 
   const lines: string[] = [`${comments} since the last digest.`, ""];
+  // The HTML beside the text (the house layout, `html.ts`): the same list as
+  // ruled entries, each linked to its thread, every string escaped there.
+  let body = h1(esc(comments)) + p("Since the last digest.", "0 0 4px");
   let listed = 0;
   for (const site of sites) {
     lines.push(`${plain(site.name, NAME_MAX)} (${site.count})`);
+    body +=
+      h2(`${esc(plain(site.name, NAME_MAX))} (${site.count})`) +
+      list(
+        site.items.map((item) => ({
+          title: plain(item.threadKey, 24),
+          href: threadUrl(baseUrl, site.uid, item.threadKey, item.round),
+          meta: plain(item.author, NAME_MAX),
+          excerpt: plain(item.excerpt, EXCERPT_MAX + 1),
+          ...(item.page ? { page: plain(item.page, PAGE_MAX) } : {}),
+        })),
+      );
     for (const item of site.items) {
       listed++;
       const key = plain(item.threadKey, 24);
@@ -347,12 +363,31 @@ export function renderDigest(event: DigestEvent, to: string, baseUrl: string): {
     }
     lines.push("");
   }
-  if (n > listed) lines.push(`…and ${n - listed} more not listed here.`, "");
+  if (n > listed) {
+    lines.push(`…and ${n - listed} more not listed here.`, "");
+    body += p(`…and ${n - listed} more not listed here.`, "8px 0 16px");
+  }
+  body +=
+    button("Open the dashboard", dashboardUrl(baseUrl)) +
+    small("You get this at most once a day.", "20px 0 0");
   lines.push(
     `Open the dashboard: ${dashboardUrl(baseUrl)}`,
     "",
     "— Snagset",
-    "You get this at most once a day. For one email per comment instead, set SNAGSET_MAIL_NOTIFY=each.",
+    // No way to change it: the reader is the studio owner, and the only switch
+    // is SNAGSET_MAIL_NOTIFY, which is the operator's and the whole instance's.
+    // On Cloud and on a shared self-host nobody reading this can set it.
+    "You get this at most once a day.",
   );
-  return { to, subject, text: lines.join("\n") };
+  return {
+    to,
+    subject,
+    text: lines.join("\n"),
+    html: layout({
+      subject,
+      preheader: `${comments} since the last digest.`,
+      body,
+      footer: footer({ why: "You get this because you own this studio.", base: baseUrl }),
+    }),
+  };
 }
