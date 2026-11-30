@@ -145,6 +145,18 @@ test("the dashboard's core under the policies: a site, a rename, a review link, 
   const links = await app.request(`/api/v1/projects/${uid}/review-links`, { headers: as(ada) });
   assert.equal(((await links.json()) as any).data?.length ?? ((await links.clone().json()) as any).length, 1);
 
+  // Revoking writes two rows in one transaction. Without the claim both
+  // UPDATEs matched nothing here and the route still said 204: the link stayed
+  // Active, and the reviewers already signed in were never signed out.
+  const linkId = ((await link.json()) as any).id as string;
+  const epochBefore = (await admin<{ e: number }[]>`SELECT session_epoch AS e FROM projects WHERE uid = ${uid}`)[0]!.e;
+  const revoke = await app.request(`/api/v1/review-links/${linkId}`, { method: "DELETE", headers: as(ada) });
+  assert.equal(revoke.status, 204, await revoke.clone().text());
+  const after = ((await (await app.request(`/api/v1/projects/${uid}/review-links`, { headers: as(ada) })).json()) as any).data as { id: string; revokedAt: string | null }[];
+  assert.ok(after.find((l) => l.id === linkId)?.revokedAt, "the revoke landed on the row, not on zero rows");
+  const epochAfter = (await admin<{ e: number }[]>`SELECT session_epoch AS e FROM projects WHERE uid = ${uid}`)[0]!.e;
+  assert.equal(epochAfter, epochBefore + 1, "the site's sessions were ended too");
+
   const instance = await app.request("/api/v1/instance", { headers: as(ada) });
   assert.equal(instance.status, 200, await instance.clone().text());
   assert.equal(((await instance.json()) as any).address.url, "https://cloud.snagset.test");

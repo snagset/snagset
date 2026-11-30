@@ -21,6 +21,7 @@ import { InstallWays } from "@/components/app/InstallTag";
 import { EmptyState, StatusPill } from "@/components/app/parts";
 import { MoveToRound, RoundMenu } from "@/components/app/RoundMenu";
 import type { Reviewer, Round, Thread, Tracker } from "@/lib/api";
+import { siteAddress } from "@/lib/address";
 import { STATUSES, STATUS_LABEL, ago, initials, isStatus, type Status } from "@/lib/labels";
 import { useMe } from "@/lib/me";
 import { can } from "@/lib/roles";
@@ -474,7 +475,7 @@ function Comments() {
             </div>
             <Brief
               thread={selected}
-              site={{ name: site.name, ...(origins.data?.origins[0] ? { origin: origins.data.origins[0] } : {}) }}
+              site={{ name: site.name, ...(siteAddress(origins.data) ? { origin: siteAddress(origins.data) } : {}) }}
               onStatus={(status) => setStatus.mutate({ id: selected.id, status })}
               onReply={(body) => addComment.mutateAsync({ id: selected.id, body })}
               replying={addComment.isPending}

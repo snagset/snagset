@@ -239,7 +239,10 @@ export function reviewLinkRoutes(deps: ReviewLinkDeps): Hono<Env> {
     // BOTH, in one transaction. `revoked_at` stops further exchanges; the epoch
     // bump kills the sessions already issued. Doing only the first leaves every
     // reviewer who already redeemed the link working for up to 12 hours.
-    await sql.begin(async (tx) => {
+    // Under the studio's claim, like every other write: on a role that cannot
+    // bypass RLS (Cloud's), a bare transaction's UPDATEs matched no rows and
+    // the 204 below was a lie, with the link Active and its sessions alive.
+    await inOrg(sql, owner.orgId, async (tx) => {
       await tx`UPDATE review_links SET revoked_at = now() WHERE id = ${id} AND revoked_at IS NULL`;
       await tx`UPDATE projects SET session_epoch = session_epoch + 1 WHERE id = ${link.project_id}`;
     });

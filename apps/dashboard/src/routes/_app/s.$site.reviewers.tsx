@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
 import { Picker } from "@/components/app/Picker";
@@ -16,6 +16,7 @@ import { ConfirmDialog } from "@/components/app/ConfirmDialog";
 import { CopyButton } from "@/components/app/CopyButton";
 import { EmptyState, PageHeader } from "@/components/app/parts";
 import { type MintedLink, type ReviewLink } from "@/lib/api";
+import { siteAddress } from "@/lib/address";
 import { ago } from "@/lib/labels";
 import { reason, useMintLink, useRevokeLink } from "@/lib/mutations";
 import { useMe } from "@/lib/me";
@@ -54,8 +55,11 @@ function Reviewers() {
   useEffect(() => setMinted(null), [uid]);
 
   const rows = links.data?.data ?? [];
-  const base = origins.data?.origins[0]?.replace(/\/+$/, "") ?? "";
-  const shareUrl = minted ? `${base}/${minted.fragment}` : "";
+  // The site's domain, else its first exact address (lib/address.ts). With
+  // neither, the link is only its fragment, and the banner says where it goes.
+  const base = siteAddress(origins.data);
+  const noAddress = origins.isSuccess && !base;
+  const shareUrl = minted ? (base ? `${base}/${minted.fragment}` : minted.fragment) : "";
   const addButton = (
     <Button onClick={() => setAdding(true)}>
       <PlusIcon />
@@ -75,7 +79,9 @@ function Reviewers() {
           <CheckIcon className="size-4 shrink-0 text-ok" />
           <div className="shrink-0">
             <b className="font-semibold">{minted.name} added.</b>{" "}
-            <span className="text-ink-soft">Share this link — it is shown once.</span>
+            <span className="text-ink-soft">
+              {base ? "Share this link — it is shown once." : "Put your site's address in front of this, then share it — it is shown once."}
+            </span>
           </div>
           <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-[12.5px]">
             {shareUrl}
@@ -117,7 +123,7 @@ function Reviewers() {
         Revoking ends every session minted from the link within 10 seconds. The comments a reviewer left stay.
       </p>
 
-      <AddReviewer uid={uid} open={adding} onOpenChange={setAdding} onMinted={setMinted} />
+      <AddReviewer uid={uid} open={adding} onOpenChange={setAdding} onMinted={setMinted} noAddress={noAddress} />
     </div>
   );
 }
@@ -186,11 +192,14 @@ function AddReviewer({
   open,
   onOpenChange,
   onMinted,
+  noAddress,
 }: {
   uid: string;
   open: boolean;
   onOpenChange: (o: boolean) => void;
   onMinted: (m: MintedLink) => void;
+  /** The site has no domain and no exact address, so the link cannot be whole. Said BEFORE the mint: the link is shown once. */
+  noAddress: boolean;
 }) {
   const mint = useMintLink(uid);
   const rounds = useQuery({ ...q.rounds(uid), enabled: open });
@@ -225,6 +234,15 @@ function AddReviewer({
               Your client's name, as you will see it on their comments. A link is generated once and shown to you once.
             </DialogDescription>
           </DialogHeader>
+          {noAddress && (
+            <p className="m-0 rounded-md border border-border bg-warn-soft px-3 py-2 text-[13px]">
+              This site has no address yet, so the link will be only its last part, to put after the site's address yourself.{" "}
+              <Link to="/s/$site/settings" params={{ site: uid }} className="font-medium text-brand hover:underline">
+                Add its domain in Site settings
+              </Link>{" "}
+              first for a whole link.
+            </p>
+          )}
           {error && (
             <p role="alert" className="m-0 rounded-md border border-destructive/40 bg-warn-soft px-3 py-2 text-[13px] text-destructive">
               {error}
