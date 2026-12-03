@@ -1,0 +1,37 @@
+-- ───────────────────────────────────────
+-- attachments.storage_key stops being UNIQUE: two pictures may be the same
+-- file.
+--
+-- The key is the content's hash (storage/bucket.ts), so the same bytes
+-- uploaded twice to one site have the same key, and the bucket holds them
+-- once. UNIQUE on the column turned that into "one ROW per file": the second
+-- upload inserted nothing and was answered with the first upload's id. That
+-- row was already bound to the first comment, the thread create binds only
+-- pending rows, and so the second comment had no picture, although its
+-- upload had answered 201. A reviewer leaving two comments on a page that
+-- did not change between them is exactly this, every time. The same
+-- happened for good once a row was deleted or reaped: its key stayed taken,
+-- and no later comment could carry those bytes.
+--
+-- From here a row is one picture, on one comment, and several rows may name
+-- one file. What the constraint used to guarantee by accident, that deleting
+-- a row's file cannot take another row's picture with it, is now the
+-- reaper's to check: it takes a file out of the bucket only when no other
+-- row that is still pending or bound names it (jobs/reaper.ts). The index is
+-- that question, and it replaces the one the constraint owned.
+--
+-- AN OLDER SERVER STILL RUNNING BESIDE THIS SCHEMA writes its upload with
+-- ON CONFLICT (storage_key), which needs the constraint and fails without
+-- it. For the length of a deploy's overlap an upload that reaches the old
+-- process is a 500; the widget sends the comment without its picture, as it
+-- does for any failed upload. Nothing is corrupted by it.
+--
+-- DDL only: no rows are read or written by this file, so no maintenance
+-- claim. Dropping the constraint is a catalogue change. The plain CREATE
+-- INDEX inside the runner's transaction blocks writes to attachments while
+-- it builds, which on the tables this has met is well under a second.
+--
+-- Under D71, 05 §3 loses the UNIQUE and gains the index in the same commit.
+ALTER TABLE attachments DROP CONSTRAINT attachments_storage_key_key;
+
+CREATE INDEX attachments_storage_key_idx ON attachments (storage_key);

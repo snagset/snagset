@@ -1,5 +1,6 @@
 import type { Bucket } from "../storage/bucket.ts";
 import type { Job, JobContext, JobOutcome } from "./index.ts";
+import { fileHolding } from "../storage/shared.ts";
 
 /**
  * The reaper, cut to the three jobs L1 needs.
@@ -137,6 +138,23 @@ export const expireRows: Job = {
  * the row being marked orphaned while the bytes stay — so the delete is
  * attempted first and the row is updated after.
  *
+ * A ROW THE UPLOAD ROUTE GAVE UP is taken at once, whatever its age. When the
+ * bucket refuses an upload's write, the route marks the row deleted_at and
+ * released_at, takes its bytes off the count and leaves it pending
+ * (routes/attachments.ts): the row may be the last to name a file a deleted
+ * comment left behind, and whether it is can only be asked here, under the
+ * key's lock. For such a row a refused delete is NOT swallowed. It stays as
+ * it is for the next tick, because the row exists for this delete and
+ * nothing would come back for the object after it; a key that is not there
+ * is not a refusal, so a row cannot get stuck on a file that never arrived.
+ * Its bytes are not taken off a second time.
+ *
+ * THE FILE MAY NOT BE THIS ROW'S ALONE. Keys are content hashes, so the same
+ * bytes uploaded again are another row naming the same object, and that row
+ * may be on a comment that was sent. The delete is attempted only when no
+ * other pending or bound row names the key (storage/shared.ts); the row is
+ * written off and its bytes uncounted either way, since each row is counted.
+ *
  * With no bucket configured the job does nothing and says so. That is the
  * annotation-mode deployment, where no blob was ever written and
  * there is nothing to reap.
@@ -150,13 +168,14 @@ export function reapPendingAttachments(bucket: Bucket | null): Job {
       const fileCutoff = new Date(now.getTime() - 15 * 60_000);
 
       const rows = await sql<
-        { id: string; project_id: string; storage_key: string; bytes: string; kind: string }[]
+        { id: string; project_id: string; storage_key: string; bytes: string; kind: string; given_up: boolean; released_at: Date | null }[]
       >`
-        SELECT id, project_id, storage_key, bytes, kind
+        SELECT id, project_id, storage_key, bytes, kind, (deleted_at IS NOT NULL) AS given_up, released_at
           FROM attachments
          WHERE state = 'pending'
            AND ((kind = 'file' AND created_at < ${fileCutoff})
-             OR (kind <> 'file' AND created_at < ${imageCutoff}))
+             OR (kind <> 'file' AND created_at < ${imageCutoff})
+             OR deleted_at IS NOT NULL)
          ORDER BY created_at
          LIMIT ${BATCH}
       `;
@@ -167,22 +186,36 @@ export function reapPendingAttachments(bucket: Bucket | null): Job {
 
       let reaped = 0;
       for (const row of rows) {
-        try {
-          await bucket.del(row.storage_key);
-        } catch (e) {
-          // Named, not silent: a bucket that refuses every delete is a bill
-          // that grows, and the only place it shows up is here.
-          log(`jobs: reap-pending-attachments: delete ${row.storage_key} failed: ${String(e)}`);
+        // The file goes only with the last row that names it: the same bytes
+        // may be on a comment that WAS sent (storage/shared.ts). And a row
+        // whose bytes are being uploaded again this instant waits a tick.
+        const holding = await fileHolding(sql, row);
+        if (holding === "busy") continue;
+        if (holding === "last") {
+          try {
+            await bucket.del(row.storage_key);
+          } catch (e) {
+            // Named, not silent: a bucket that refuses every delete is a bill
+            // that grows, and the only place it shows up is here.
+            log(`jobs: reap-pending-attachments: delete ${row.storage_key} failed: ${String(e)}`);
+            // A given-up row is here FOR this delete, and may be the last to
+            // name a file that is known to be there. It waits for a bucket
+            // that answers, as a deleted picture does in the job below.
+            if (row.given_up) continue;
+          }
         }
         await sql`UPDATE attachments SET state = 'orphaned' WHERE id = ${row.id}`;
         // The counter. Decremented per row rather than in one statement at
         // the end so a mid-batch failure cannot leave the counter describing
-        // rows that were already reaped.
-        await sql`
-          UPDATE projects
-             SET storage_bytes_used = GREATEST(0, storage_bytes_used - ${Number(row.bytes)})
-           WHERE id = ${row.project_id}
-        `;
+        // rows that were already reaped. Not for a row whose bytes the upload
+        // route already gave back when it gave the row up (released_at).
+        if (!row.released_at) {
+          await sql`
+            UPDATE projects
+               SET storage_bytes_used = GREATEST(0, storage_bytes_used - ${Number(row.bytes)})
+             WHERE id = ${row.project_id}
+          `;
+        }
         reaped++;
       }
 
@@ -243,6 +276,12 @@ export const DELETED_SITE_GRACE_MS = 30 * 24 * 60 * 60_000;
  * get stuck on a blob that is already gone. A refused row is not retried
  * inside the same run (`more` is false unless the whole batch went).
  *
+ * A FILE SHARED WITH A LIVE PICTURE STAYS. Two comments with the same
+ * screenshot are two rows naming one object (keys are content hashes). The
+ * deleted one's row is marked `orphaned` here like any other, and the object
+ * is deleted only when no other pending or bound row names it
+ * (storage/shared.ts), so it leaves with whichever row is collected last.
+ *
  * With no bucket the job does nothing and says how many are waiting: a studio
  * that disconnected its bucket still has the rows, and reconnecting it lets
  * the next tick finish.
@@ -278,11 +317,19 @@ export function collectDeletedAttachments(bucket: Bucket | null): Job {
 
       let collected = 0;
       for (const row of rows) {
-        try {
-          await bucket.del(row.storage_key);
-        } catch (e) {
-          log(`jobs: collect-deleted-attachments: delete ${row.storage_key} failed: ${String(e)}`);
-          continue;
+        // The file goes only with the last row that names it. A row that is
+        // not the last is marked all the same: it is done with, and the one
+        // that IS the last finds no other holder when its turn comes. A row
+        // whose bytes are being uploaded again this instant waits a tick.
+        const holding = await fileHolding(sql, row);
+        if (holding === "busy") continue;
+        if (holding === "last") {
+          try {
+            await bucket.del(row.storage_key);
+          } catch (e) {
+            log(`jobs: collect-deleted-attachments: delete ${row.storage_key} failed: ${String(e)}`);
+            continue;
+          }
         }
         // What goes with the state, by the table's CHECKs: only a bound row
         // has `bound_at`, and only a bound row names a thread or a comment.
@@ -317,7 +364,7 @@ export function collectDeletedAttachments(bucket: Bucket | null): Job {
       return {
         did: collected,
         more: rows.length === BATCH && collected === rows.length,
-        ...(collected < rows.length ? { note: `${rows.length - collected} could not be deleted from the bucket and will be tried again` } : {}),
+        ...(collected < rows.length ? { note: `${rows.length - collected} could not be taken out of the bucket yet and will be tried again` } : {}),
       };
     },
   };

@@ -8,6 +8,7 @@ import type { SessionClaims } from "../session.ts";
 import { getBucket, storageStatus } from "../storage/settings.ts";
 import { storageKeyFor } from "../storage/bucket.ts";
 import { inOrg, maintenance } from "../db/scope.ts";
+import { holdFileForUpload } from "../storage/shared.ts";
 import { usage, type LimitsSource } from "../plan.ts";
 
 /**
@@ -129,58 +130,109 @@ export function attachmentRoutes(deps: AttachmentDeps): Hono<Env> {
       }
     }
 
-    // The same digest the storage key is derived from — stored so integrity can
-    // be checked without re-reading the object, and so a duplicate upload is
-    // recognisable by content rather than by key alone.
+    // The same digest the storage key is derived from, stored so integrity can
+    // be checked without re-reading the object.
     const digest = createHash("sha256").update(body).digest();
     const key = storageKeyFor(project.id, body, ext);
     const width = Number(c.req.header(HTTP_HEADER.attachmentWidth)) || null;
     const height = Number(c.req.header(HTTP_HEADER.attachmentHeight)) || null;
 
-    try {
-      await bucket.put(key, body, contentType);
-    } catch (e) {
-      // The bucket is the operator's, so its failure is theirs to see —
-      // and the reviewer's comment must survive it (the widget falls back
-      // to sending the thread without a picture).
-      console.error(`attachment upload failed [${c.get("requestId")}]`, e);
-      return fail(c, 502, "storage_unavailable", "The picture could not be stored. Your comment can still be sent.");
-    }
-
+    /*
+     * EVERY UPLOAD IS ITS OWN ROW, whatever its bytes.
+     *
+     * The key is the content's hash, so two reviewers screenshotting the
+     * identical viewport, or one reviewer leaving two comments on a page that
+     * did not change, send the same key, and the bucket holds one object.
+     * This used to hold one ROW as well: the column was UNIQUE, the insert
+     * was ON CONFLICT DO NOTHING, and the second upload was answered with the
+     * first one's id. That row was already bound to the first comment, the
+     * thread create binds only pending rows, and the second comment was left
+     * with no picture after a 201. Migration 0020 took the UNIQUE away. A row
+     * is one picture on one comment; the file is shared, and it is the
+     * reaper that asks whether anyone still holds it before it deletes one
+     * (storage/shared.ts).
+     *
+     * EACH ROW IS COUNTED. Two comments with the same screenshot take its
+     * bytes off the site's storage twice, although the bucket holds them
+     * once. The counter is then the plain sum of the pictures a site shows,
+     * and every path that gives bytes back (a deleted thread, a reaped
+     * upload) gives back its own row's and has no other row to ask about.
+     *
+     * THE ROW BEFORE THE OBJECT, and that order is the shared file's safety,
+     * not a preference: see the lock in storage/shared.ts. A row whose
+     * object never arrives is given up below and is the reaper's on its
+     * next tick, or, if this process dies in between, is a pending row like
+     * any other and the reaper's in two hours.
+     *
+     * 'pending', and the schema is what taught me that. 05 section 3.6's
+     * CHECKs say state='bound' requires bound_at AND exactly one of thread_id
+     * or comment_id, and at upload time the thread does not exist yet,
+     * because the widget uploads the picture and THEN creates the thread so
+     * the attachment ref can ride the same write. So a row is born pending
+     * and is bound by the thread create (05 section 6.6: v1's wire binds
+     * attachments relationally after the fact).
+     */
     const id = randomUUID();
-    await sql.begin(async (tx) => {
-      await tx`SELECT set_config('app.org_id', ${project.org_id}, true)`;
+    await inOrg(sql, project.org_id, async (tx) => {
+      await holdFileForUpload(tx, key);
       await tx`
         INSERT INTO attachments (id, org_id, project_id, kind, state, storage_key, storage_backend,
                                  content_type, bytes, width, height, sha256, uploaded_by)
-        -- 'pending', and the schema is what taught me that. The CHECKs say
-        -- state='bound' requires bound_at AND exactly one of thread_id or
-        -- comment_id -- and at upload time the thread does not exist yet,
-        -- because the widget uploads the picture and THEN creates the thread
-        -- so the attachment ref can ride the same write. So a row is born
-        -- pending and is bound by the thread create (v1's wire binds
-        -- attachments relationally after the fact).
         VALUES (${id}, ${project.org_id}, ${project.id}, ${kind}::snag_attachment_kind, 'pending',
                 ${key}, 's3', ${contentType}, ${body.length}, ${width}, ${height},
                 ${digest}, ${session.sub})
-        ON CONFLICT (storage_key) DO NOTHING
       `;
-      // Two reviewers screenshotting the identical viewport produce the same
-      // hash and therefore the same key — one object, and the byte count is
-      // only charged once.
       await tx`
         UPDATE projects SET storage_bytes_used = storage_bytes_used + ${body.length}
         WHERE id = ${project.id}
-          AND EXISTS (SELECT 1 FROM attachments WHERE id = ${id})
       `;
     });
 
-    const [row] = await maintenance(sql, (tx) => tx<{ id: string }[]>`
-      SELECT id FROM attachments WHERE storage_key = ${key}
-    `);
+    try {
+      await bucket.put(key, body, contentType);
+    } catch (e) {
+      // The bucket is the operator's, so its failure is theirs to see, and
+      // the reviewer's comment must survive it (the widget falls back to
+      // sending the thread without a picture).
+      console.error(`attachment upload failed [${c.get("requestId")}]`, e);
+      /*
+       * The row is given up, and its bytes come off the count now. It is
+       * NOT marked orphaned here, and that is the point. An orphaned row
+       * holds no file, and a row may stop holding one only when somebody has
+       * asked, under the key's lock, whether it was the last, and deleted the
+       * object if it was (storage/shared.ts). This row may be the last: the
+       * same bytes can be in the bucket from a comment since deleted, whose
+       * own row the reaper finished a moment ago BECAUSE this one named the
+       * file. Marking this one orphaned would leave that object with nobody
+       * to delete it, for good.
+       *
+       * So it is marked the way a deleted picture is, deleted_at and
+       * released_at, and left pending: it cannot be bound or served, it is
+       * not counted, it still holds, and reap-pending-attachments takes a
+       * given-up row on its next tick whatever its age, asks the question
+       * and deletes. No lock is taken here and nothing is asked of a bucket
+       * that has just said no.
+       *
+       * If this write fails too, the row is an ordinary pending one, counted
+       * until the same reaper reaches it in two hours.
+       */
+      await inOrg(sql, project.org_id, (tx) => tx`
+        WITH gone AS (
+          UPDATE attachments SET deleted_at = now(), released_at = now()
+           WHERE id = ${id} AND state = 'pending' AND deleted_at IS NULL
+          RETURNING project_id, bytes
+        )
+        UPDATE projects p
+           SET storage_bytes_used = GREATEST(0, p.storage_bytes_used - gone.bytes)
+          FROM gone
+         WHERE p.id = gone.project_id
+      `).catch((undo) => console.error(`attachment upload: could not give up ${id} [${c.get("requestId")}]`, undo));
+      return fail(c, 502, "storage_unavailable", "The picture could not be stored. Your comment can still be sent.");
+    }
+
     return c.json(
       {
-        id: ID_PREFIX.attachment + (row?.id ?? id),
+        id: ID_PREFIX.attachment + id,
         kind,
         contentType,
         byteSize: body.length,
@@ -204,8 +256,12 @@ export function attachmentRoutes(deps: AttachmentDeps): Hono<Env> {
     const id = wire.startsWith(ID_PREFIX.attachment) ? wire.slice(ID_PREFIX.attachment.length) : wire;
     const [row] = await maintenance(sql, (tx) => tx<{ storage_key: string; content_type: string; project_id: string }[]>`
       SELECT storage_key, content_type, project_id FROM attachments
-      WHERE id = ${id} AND deleted_at IS NULL
+      WHERE id = ${id} AND deleted_at IS NULL AND state <> 'orphaned'
     `);
+    // Not an orphaned row's either. That used to follow from the bucket: a
+    // reaped upload's object was gone, so the read below found nothing. Since
+    // a file can be shared (storage/shared.ts) the object may still be there
+    // for another comment, and a reaped row would go on serving it.
     if (!row) return fail(c, 404, "not_found", "No such attachment.");
 
     const bucket = await getBucket(sql, keys);

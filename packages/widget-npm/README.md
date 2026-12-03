@@ -122,8 +122,11 @@ only required ones.
 **A loader.** It writes the script tag and nothing else — the widget itself is
 served by your Snagset instance, at your instance's version.
 
-That is deliberate. The widget is a lazy chunk graph: about 10 kB loads on
-every page and the remaining ~245 kB arrives only if somebody opens the toolbar.
+That is deliberate. The widget is a lazy chunk graph: about 11 kB (4.5 kB
+compressed) loads on every page, and the rest, about 260 kB (100 kB
+compressed), arrives in pieces once the toolbar is up and as each part is
+first used. On a site open to everyone, the default, the toolbar is up for
+every visitor; on a site that needs a review link, only for reviewers.
 Bundling it here would put all of it into your bundle, and pin a widget version
 in your `package.json` that can drift from the server it talks to.
 

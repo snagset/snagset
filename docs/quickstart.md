@@ -137,22 +137,31 @@ npx serve .
 
 ## What a visitor pays for
 
-Nothing they will notice, and — this is the part worth checking rather than
-believing — **nothing over the network**. Until somebody presses the chord or a
-script calls `Snagset.activate()`, the widget is *dormant*: the stub is parsed,
-one keyboard listener is registered, and no further request is made. No DOM node,
-no cookie, no storage key.
+It depends on who the site is open to, which is a setting in the dashboard
+(**Site settings › Who can comment**), not in the tag.
 
-| State | What has loaded | Network |
+**A site open to everyone** — the default — shows its toolbar to every visitor,
+so every visitor loads the widget: the stub, then the runtime. **A site that
+needs a review link** keeps ordinary visitors *dormant*: the stub is parsed, one
+keyboard listener is registered, the stub asks your instance once whether the
+site is open (a few hundred bytes, cached for a minute), and nothing else is
+fetched. No DOM node, no cookie, no storage key. The rest loads only for
+someone who opens a review link, has reviewed there before, or presses the
+chord.
+
+| State | What has loaded | Size, compressed |
 |---|---|---|
-| Dormant | `snag.js` — about 2 KB gzipped | nothing further |
-| Active — pins, toolbar | `snag.runtime.js` | one request, once |
-| A panel or *Add* | `snag.panels.js`, `snag.capture.js` | two more, once |
+| Dormant | `snag.js` | about 4.5 KB |
+| Active — pins, toolbar | `snag.runtime.js` | about 33 KB more |
+| A panel or *Add* | `snag.panels.js`, `snag.capture.js` | about 26 KB more |
 
-*(Measured, not estimated: those are the three `performance.getEntriesByType("resource")` states a page actually passes through.)*
+*(Sizes as served by an instance, gzip-compressed, at 0.1.67. Screenshots, the
+dock and a few smaller pieces load on top when they are first used.)*
 
-You can verify the dormant claim yourself in about fifteen seconds: open the page
-with devtools on the Network tab, filter for `snag`, and leave it. One request.
+You can verify the dormant claim yourself in about fifteen seconds on a site
+that needs a review link: open a page with devtools on the Network tab, filter
+for `snag`, and leave it. Two requests: the stub, and its question to your
+instance.
 
 ## The three states
 
